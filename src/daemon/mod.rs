@@ -22,6 +22,7 @@ use crate::post::github::{Checks, OpenPr};
 use crate::post::record::{self, Run};
 use crate::post::service::Sender;
 use crate::{post::check, post::comment, run};
+use git_cow::cleanup::{self, Done};
 
 pub mod autostart;
 
@@ -436,6 +437,12 @@ fn cycle(
             }
             Err(e) => eprintln!("{repo} {base_branch}: {e}"),
         }
+
+        if merged && config.cleanup {
+            for line in clean_landed(entry) {
+                println!("{repo}: {line}");
+            }
+        }
     }
 
     let prs = into_base(open, &entry.base);
@@ -519,6 +526,59 @@ fn cycle(
 }
 
 /// The PRs into `base`, as `origin/main` or `main`
+/**
+ * Removes the linked worktrees whose work landed in the base, and their branches, as `git cow
+ * cleanup` does: never one with changes, and each deleted branch kept under `refs/git-cow/deleted/`.
+ * Only worktrees on a branch, since shipcheck's own checkouts and git-cow's template are detached
+ **/
+fn clean_landed(entry: &RepoEntry) -> Vec<String> {
+    let opts = cleanup::Options {
+        base: Some(entry.base.clone()),
+        force: false,
+    };
+    let (main, home) = (entry.path.canonicalize().ok(), paths::home());
+
+    on_branches(&entry.path)
+        .into_iter()
+        .filter(|wt| !wt.starts_with(&home) && wt.canonicalize().ok() != main)
+        .filter_map(|wt| match cleanup::plan_worktree(&entry.path, &wt, &opts) {
+            Ok(plan) => Some(plan),
+            Err(e) => {
+                eprintln!("cleanup {}: {e}", wt.display());
+                None
+            }
+        })
+        .flat_map(|plan| cleanup::execute(&plan))
+        .map(|done| match done {
+            Done::Removed(path) => format!("removed worktree {}, its work landed", path.display()),
+            Done::Deleted { branch, backup, .. } => {
+                format!("deleted branch {branch}, `git branch {branch} {backup}` restores it")
+            }
+            Done::Failed { what, why } => format!("left {what}: {why}"),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+/// The worktrees of the checkout at `repo` that are on a branch, the main one first
+fn on_branches(repo: &Path) -> Vec<PathBuf> {
+    let out = git::git_raw(repo, &["worktree", "list", "--porcelain", "-z"]).unwrap_or_default();
+    String::from_utf8_lossy(&out)
+        .split("\0\0")
+        .filter(|block| {
+            block
+                .split('\0')
+                .any(|line| line.starts_with("branch refs/heads/"))
+        })
+        .filter_map(|block| {
+            block
+                .split('\0')
+                .find_map(|line| line.strip_prefix("worktree "))
+                .map(PathBuf::from)
+        })
+        .collect()
+}
+
 fn into_base(open: Vec<OpenPr>, base: &str) -> Vec<OpenPr> {
     let branch = base.strip_prefix("origin/").unwrap_or(base);
     // shipcheck.toml on the configured branch only says what a PR into that branch must pass

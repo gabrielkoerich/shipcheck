@@ -477,6 +477,7 @@ type Handled = (Result<Option<&'static str>, String>, Vec<String>);
 /// `handle` on `pr` of `repo` as login ann, with the names of the runs it started
 fn run_handle(fake: &Fake, repo: &str, path: &Path, pr: &OpenPr) -> Handled {
     let config = DaemonConfig {
+        cleanup: false,
         interval_seconds: 10,
         run_misses: true,
         login: Some("ann".into()),
@@ -627,6 +628,7 @@ fn only_an_unwatched_clone_with_a_shipcheck_toml_is_a_candidate() {
     clone("plain", false);
     run_git(&wanted, &["worktree", "add", "-q", "../wanted-tree"]);
     let config = DaemonConfig {
+        cleanup: false,
         interval_seconds: 10,
         run_misses: true,
         login: None,
@@ -649,6 +651,7 @@ fn only_an_unwatched_clone_with_a_shipcheck_toml_is_a_candidate() {
 /// `handle_main` on the checkout at `path`, with the names of the runs it started
 fn run_main(fake: &Fake, path: &Path) -> (Result<&'static str, String>, Vec<String>) {
     let config = DaemonConfig {
+        cleanup: false,
         interval_seconds: 10,
         run_misses: true,
         login: Some("ann".into()),
@@ -1067,5 +1070,72 @@ fn a_same_repo_pr_matches_its_repository_in_any_case() {
         got,
         Ok(Some("not checked, host mode never checks a fork's PR")),
         "acme/app is Acme/App, not a fork"
+    );
+}
+
+#[test]
+fn after_a_merge_only_landed_worktrees_on_a_branch_go_with_their_branches() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, repo) = (dir.path(), dir.path().join("repo"));
+    let script = r#"set -e
+g() { git -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
+git init -q --bare -b main origin.git
+g clone -q origin.git repo 2>/dev/null
+cd repo
+g commit -q --allow-empty -m init
+g push -q origin main
+for b in ff-merged squashed active dirty-merged merged-no-wt; do
+  g switch -q -c "$b" main; echo "$b" > "$b.txt"; g add .; g commit -q -m "$b"; g push -q origin "$b"; g switch -q main
+done
+g merge -q --no-edit ff-merged dirty-merged merged-no-wt
+g merge -q --squash squashed; g commit -q -m squashed
+g push -q origin main
+for b in ff-merged squashed active dirty-merged; do g worktree add -q "../wt-$b" "$b"; done
+echo edit >> ../wt-dirty-merged/dirty-merged.txt
+g worktree add -q --detach ../template main
+git fetch -q origin
+"#;
+    let made = Command::new("sh")
+        .args(["-c", script])
+        .current_dir(root)
+        .status()
+        .unwrap();
+    assert!(made.success(), "the repository was set up");
+
+    let said = clean_landed(&RepoEntry {
+        path: repo.clone(),
+        base: "origin/main".into(),
+    });
+
+    // Merged and squash-merged worktrees go. Not landed, edited, detached like shipcheck's own checkouts, stay
+    assert!(!root.join("wt-ff-merged").exists(), "{said:?}");
+    assert_eq!(
+        root.join("wt-squashed").exists(),
+        !cleanup::squash_check_works(),
+        "{said:?}"
+    );
+
+    for kept in ["wt-active", "wt-dirty-merged", "template"] {
+        assert!(root.join(kept).exists(), "{kept}: {said:?}");
+    }
+
+    let out = Command::new("git")
+        .args(["branch", "--format=%(refname:short)"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    let branches = String::from_utf8_lossy(&out.stdout);
+    let has = |b: &str| branches.lines().any(|l| l == b);
+    assert!(!has("ff-merged"), "{branches}");
+
+    // A branch with no worktree is not this cleanup's to delete
+    for kept in ["main", "active", "dirty-merged", "merged-no-wt"] {
+        assert!(has(kept), "{kept}: {branches}");
+    }
+
+    assert!(
+        said.iter().any(|l| l
+            .starts_with("deleted branch ff-merged, `git branch ff-merged refs/git-cow/deleted/")),
+        "{said:?}"
     );
 }
