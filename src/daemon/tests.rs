@@ -20,6 +20,7 @@ fn config_defaults() {
         toml::from_str("[repos]\n\"acme/app\" = { path = \"/src/app\" }\n").unwrap();
     assert_eq!(cfg.interval_seconds, 10);
     assert!(cfg.run_misses, "a PR with no result runs by default");
+    assert!(cfg.cleanup, "worktrees whose work landed go by default");
     assert_eq!(cfg.repos["acme/app"].base, "origin/main");
 }
 

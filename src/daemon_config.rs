@@ -23,8 +23,9 @@ pub struct DaemonConfig {
     /// How shipcheck's own fetches reach a GitHub remote, `https` to skip an SSH key that asks for a touch
     #[serde(default, skip_serializing_if = "Fetch::is_origin")]
     pub fetch: Fetch,
-    /// Removes the worktrees whose work landed in the base after a merge, as `git cow cleanup` does
-    #[serde(default)]
+    /// Removes the worktrees whose work landed in the base after a merge, as `git cow cleanup` does.
+    /// On by default, since a merged worktree is done, its ignored files with it
+    #[serde(default = "yes")]
     pub cleanup: bool,
 }
 
