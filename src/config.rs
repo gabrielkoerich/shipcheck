@@ -24,7 +24,9 @@ pub struct RepoConfig {
     pub paths: Vec<String>,
     #[serde(default = "thirty")]
     pub timeout_minutes: u64,
-    #[serde(default = "one")]
+    /// How often a failed job or check runs again. None by default: a test that fails fails again,
+    /// and the second attempt held a run slot for as long as the first
+    #[serde(default)]
     pub retries: u32,
     /// The most jobs and host checks one run starts at once. Unset: no cap, every job starts when its needs pass
     #[serde(default)]
@@ -233,10 +235,6 @@ fn thirty() -> u64 {
 
 fn yes() -> bool {
     true
-}
-
-fn one() -> u32 {
-    1
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -835,7 +833,7 @@ mod tests {
         assert_eq!(cfg.on, [Trigger::Push]);
         assert_eq!(cfg.paths, Vec::<std::string::String>::new());
         assert_eq!(cfg.timeout_minutes, 30);
-        assert_eq!(cfg.retries, 1);
+        assert_eq!(cfg.retries, 0);
         assert!(!cfg.keep_passed);
         assert_eq!(cfg.max_parallel(), None);
         assert!(cfg.path_filter().unwrap().is_none());
