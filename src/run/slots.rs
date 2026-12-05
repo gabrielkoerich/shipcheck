@@ -127,7 +127,29 @@ impl Ticket {
     fn name(&self) -> &std::ffi::OsStr {
         self.path.file_name().unwrap_or_default()
     }
+
+    /**
+     * Moves a ticket of the hooks or the daemon into the class of `shipcheck run`, with the arrival
+     * it had. It then sorts ahead of every run that came after it, so runs started by hand cannot
+     * keep overtaking it. The lock is the open file's and stays through the rename
+     **/
+    pub(super) fn promote(&mut self) -> Result<(), String> {
+        let name = self.name().to_string_lossy().into_owned();
+
+        let Some(rest) = name.strip_prefix("1-") else {
+            return Ok(());
+        };
+        let aged = self.path.with_file_name(format!("0-{rest}"));
+        fs::rename(&self.path, &aged).map_err(|e| format!("{}: {e}", aged.display()))?;
+        self.path = aged;
+        Ok(())
+    }
 }
+
+/// How long a run of the hooks or the daemon waits behind runs started by hand before it is
+/// promoted. A PR's checks come from these runs, and agents running `shipcheck run` in a loop kept
+/// one waiting for 35 minutes
+const PROMOTE_AFTER_S: u64 = 600;
 
 impl Drop for Ticket {
     fn drop(&mut self) {
@@ -198,10 +220,17 @@ pub(super) fn claim_runner(
         queued_unix: unix_now(),
         ..queue::Run::default()
     };
-    let ticket = Ticket::take(&dir.join("queue"), priority, &run)?;
+    let mut ticket = Ticket::take(&dir.join("queue"), priority, &run)?;
     let mut told = None;
+    let mut promoted = priority == 0;
 
     loop {
+        if !promoted && unix_now().saturating_sub(run.queued_unix) >= PROMOTE_AFTER_S {
+            ticket.promote()?;
+            promoted = true;
+            say("waited 10 minutes, so runs started after this one no longer go ahead of it");
+        }
+
         match queue_step(&dir, &ticket, max_runs())? {
             QueueStep::Slot(lock, n) => {
                 WAITING_FOR_SLOT.store(false, Ordering::Relaxed);

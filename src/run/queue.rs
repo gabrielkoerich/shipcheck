@@ -26,6 +26,8 @@ pub struct Run {
     pub started_unix: Option<u64>,
     /// The jobs going now, as `<file>/<job>`
     pub jobs: Vec<String>,
+    /// A queued run of the hooks or the daemon that waited long enough to go ahead of new runs
+    pub promoted: bool,
 }
 
 /// The note of a run that holds slot `n`, removed when the run ends
@@ -168,7 +170,10 @@ pub fn list(dir: &Path, now: u64) -> Vec<Value> {
     let queued: Vec<Run> = names(&queue)
         .iter()
         .filter(|n| held(&queue.join(n)))
-        .map(|n| read(&queue.join(n)))
+        .map(|n| Run {
+            promoted: n.starts_with("0-") && read(&queue.join(n)).trigger != "cli",
+            ..read(&queue.join(n))
+        })
         // A run takes its slot before it drops its ticket, so for a moment it has both
         .filter(|q| !running.iter().any(|r| r.pid == q.pid && q.pid != 0))
         .collect();
@@ -264,7 +269,9 @@ pub fn forecast(
         .collect();
     let ahead: Vec<&&Value> = queued
         .iter()
-        .filter(|r| arrival == Arrival::Background || r["trigger"] == "cli")
+        .filter(|r| {
+            arrival == Arrival::Background || r["trigger"] == "cli" || r["promoted"] == true
+        })
         .collect();
     let first: Vec<u64> = ahead.iter().map(|r| takes(r).unwrap_or_default()).collect();
     let wait = Wait {
