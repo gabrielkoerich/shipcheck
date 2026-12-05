@@ -91,7 +91,7 @@ fn shards_pytest_and_falls_back_to_one_run() {
     fs::write(work.join(".github/workflows/ci.yml"), CI).unwrap();
     fs::write(
         work.join("shipcheck.toml"),
-        "workflows = [\"ci.yml\"]\nnetwork = \"internet\"\nshard_tests = 2\n[act]\ncache_paths = []\n",
+        "workflows = [\"ci.yml\"]\nnetwork = \"internet\"\nretries = 1\nshard_tests = 2\n[act]\ncache_paths = []\n",
     )
     .unwrap();
     git(&work, &["add", "-A"]);
