@@ -165,25 +165,27 @@ pub(super) enum QueueStep {
 
 pub(super) fn queue_step(dir: &Path, ticket: &Ticket, slots: usize) -> Result<QueueStep, String> {
     let queue = dir.join("queue");
-    let mine = ticket.name();
-    let mut names: Vec<_> = fs::read_dir(&queue)
+    let mine = ticket.name().to_string_lossy().into_owned();
+    let names: Vec<String> = fs::read_dir(&queue)
         .map_err(|e| format!("{}: {e}", queue.display()))?
-        .filter_map(|e| e.ok().map(|e| e.file_name()))
-        .filter(|n| !n.to_string_lossy().starts_with('.'))
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| !n.starts_with('.') && *n != mine)
         .collect();
-    names.sort();
+    // Repositories take turns, so a ticket is ahead when its repository has fewer runs going
+    let going = queue::going(dir, slots);
+    let my_turn = queue::turn(&going, &queue::read(&ticket.path).repo, &mine);
     let mut ahead = 0;
 
-    for name in names.iter().take_while(|n| n.as_os_str() < mine) {
-        let path = queue.join(name);
+    for name in names {
+        let path = queue.join(&name);
 
         // A ticket nobody holds belongs to a run that is gone
         match fs::OpenOptions::new().read(true).write(true).open(&path) {
             Ok(f) if f.try_lock().is_ok() => {
                 let _ = fs::remove_file(&path);
             }
-            Ok(_) => ahead += 1,
-            Err(_) => {}
+            Ok(_) if queue::turn(&going, &queue::read(&path).repo, &name) < my_turn => ahead += 1,
+            _ => {}
         }
     }
 

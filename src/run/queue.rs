@@ -100,7 +100,38 @@ fn held(path: &Path) -> bool {
         .is_ok_and(|f| f.try_lock().is_err())
 }
 
-fn read(path: &Path) -> Run {
+/**
+ * A waiting run's turn, smallest first: how many runs of its repository hold a slot now, then its
+ * ticket's name, which is its class and its arrival. So a free slot goes to the repository with
+ * the fewest runs going, and one repository with many runs queued cannot keep every slot while
+ * another waits. With one repository waiting, the order is the tickets' own
+ **/
+pub(super) fn turn(going: &[String], repo: &str, name: &str) -> (usize, String) {
+    let runs = going.iter().filter(|g| g.as_str() == repo).count();
+    (runs, name.to_string())
+}
+
+/**
+ * The repository of each run that holds one of the machine's `slots`, from the notes beside them.
+ * Read without the slots' locks, which every waiting run would otherwise take twice a second, so
+ * a note a killed run left counts only while its process lives
+ **/
+pub(super) fn going(dir: &Path, slots: usize) -> Vec<String> {
+    (0..slots)
+        .map(|n| dir.join(format!("{n}.run")))
+        .filter(|note| note.exists())
+        .map(|note| read(&note))
+        .filter(|run| alive(run.pid))
+        .map(|run| run.repo)
+        .collect()
+}
+
+fn alive(pid: u32) -> bool {
+    // SAFETY: signal 0 sends nothing, it only asks whether the process exists
+    libc::pid_t::try_from(pid).is_ok_and(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0)
+}
+
+pub(super) fn read(path: &Path) -> Run {
     fs::read(path)
         .ok()
         .and_then(|text| serde_json::from_slice(&text).ok())
@@ -167,16 +198,20 @@ pub fn list(dir: &Path, now: u64) -> Vec<Value> {
         .collect();
     running.sort_by_key(|r| r.started_unix);
     let queue = dir.join("queue");
-    let queued: Vec<Run> = names(&queue)
-        .iter()
+    let repos: Vec<String> = running.iter().map(|r| r.repo.clone()).collect();
+    let mut tickets: Vec<(String, Run)> = names(&queue)
+        .into_iter()
         .filter(|n| held(&queue.join(n)))
-        .map(|n| Run {
-            promoted: n.starts_with("0-") && read(&queue.join(n)).trigger != "cli",
-            ..read(&queue.join(n))
+        .map(|n| {
+            let run = read(&queue.join(&n));
+            let promoted = n.starts_with("0-") && run.trigger != "cli";
+            (n, Run { promoted, ..run })
         })
         // A run takes its slot before it drops its ticket, so for a moment it has both
-        .filter(|q| !running.iter().any(|r| r.pid == q.pid && q.pid != 0))
+        .filter(|(_, q)| !running.iter().any(|r| r.pid == q.pid && q.pid != 0))
         .collect();
+    tickets.sort_by_key(|(name, run)| turn(&repos, &run.repo, name));
+    let queued: Vec<Run> = tickets.into_iter().map(|(_, run)| run).collect();
 
     running
         .iter()

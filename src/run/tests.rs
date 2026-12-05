@@ -129,6 +129,44 @@ fn the_queue_gives_slots_in_order_and_skips_gone_runs() {
 }
 
 #[test]
+fn repositories_take_turns_for_a_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = dir.path().join("queue");
+    let run = |repo: &str| queue::Run {
+        repo: repo.into(),
+        pid: std::process::id(),
+        ..queue::Run::default()
+    };
+    let ahead = |t: &Ticket| match queue_step(dir.path(), t, 2).unwrap() {
+        QueueStep::Slot(..) => None,
+        QueueStep::Ahead(n) => Some(n),
+    };
+    // A run started by hand in `a` came first, a daemon's run in `b` after it
+    let by_hand = Ticket::take(&queue, 0, &run("a")).unwrap();
+    let daemon = Ticket::take(&queue, 1, &run("b")).unwrap();
+    assert_eq!(
+        ahead(&daemon),
+        Some(1),
+        "no run goes, so the tickets' own order"
+    );
+
+    // `a` holds a slot, so the next one is `b`'s, whoever started its run
+    let note = dir.path().join("0.run");
+    fs::write(&note, serde_json::to_string(&run("a")).unwrap()).unwrap();
+    assert_eq!(ahead(&by_hand), Some(1));
+    assert_eq!(
+        ahead(&daemon),
+        None,
+        "the repository with no run going is next"
+    );
+
+    // A note a killed run left, whose process is gone, counts for nothing
+    let gone = queue::Run { pid: 0, ..run("a") };
+    fs::write(&note, serde_json::to_string(&gone).unwrap()).unwrap();
+    assert_eq!(ahead(&daemon), Some(1));
+}
+
+#[test]
 fn job_picks_host_checks() {
     let checks = BTreeMap::from([
         ("lint".to_string(), "make lint".into()),
