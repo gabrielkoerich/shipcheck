@@ -22,9 +22,11 @@ use crate::post::github::{Checks, OpenPr};
 use crate::post::record::{self, Run};
 use crate::post::service::Sender;
 use crate::{post::check, post::comment, run};
+use binary::Binary;
 use git_cow::cleanup::{self, Done};
 
 pub mod autostart;
+mod binary;
 
 /// How long a run can last: each workflow's deadline, once per attempt, and 10 minutes to set up and
 /// post. A claim older than this is a run that died, so this machine may take the PR
@@ -76,8 +78,10 @@ pub fn serve(home_ok: MovedHome) -> ! {
     let mut tips: HashMap<String, String> = HashMap::new();
     let mut looked: HashMap<String, Instant> = HashMap::new();
     let mut unsettled: HashSet<String> = HashSet::new();
+    let binary = Binary::running();
 
     loop {
+        binary.exit_if_replaced();
         let config = match DaemonConfig::load() {
             Ok(config) => DaemonConfig { home_ok, ..config },
             Err(e) => {
