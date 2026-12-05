@@ -58,13 +58,22 @@ const NO_STEP: i32 = 124;
 /// It takes about a minute. Without a limit a VM start that hung used the job's whole timeout
 const FIRST_STEP: Duration = Duration::from_secs(300);
 
+/// What `JOB` prints when it gives up on the clone and sets up a new VM, which installs its
+/// packages first and keeps the job's whole timeout
+const FRESH: [&str; 2] = ["starting a new one", "deleting it for start"];
+
 /**
  * Whether the job is past `start_by` with no step started, looked at once: the limit is taken, so
- * a job that started is never asked again
+ * a job that started, or whose script fell back to a new VM, is never asked again
  **/
 fn no_step(start_by: &mut Option<Instant>, now: Instant, log: &Path) -> bool {
-    start_by.take_if(|by| now > *by).is_some()
-        && !fs::read(log).is_ok_and(|l| String::from_utf8_lossy(&l).contains("shipcheck-start "))
+    if start_by.take_if(|by| now > *by).is_none() {
+        return false;
+    }
+
+    let log = fs::read(log).unwrap_or_default();
+    let log = String::from_utf8_lossy(&log);
+    !log.contains("shipcheck-start ") && !FRESH.iter().any(|fresh| log.contains(fresh))
 }
 
 /**
@@ -834,6 +843,10 @@ impl Engine for Colima {
 mod tests {
     use super::*;
 
+    use crate::runner;
+    use crate::runner::tests;
+    use std::os::unix::fs::PermissionsExt;
+
     #[test]
     fn a_job_with_no_step_by_the_limit_is_stuck_and_one_that_started_is_never_asked_again() {
         let dir = tempfile::tempdir().unwrap();
@@ -853,10 +866,26 @@ mod tests {
         assert!(!no_step(&mut start_by, later, &log), "a step started");
         assert_eq!(start_by, None, "the limit is looked at once");
         assert!(!no_step(&mut None, later, &log), "no limit without a base");
+
+        // The script's own fallbacks to a VM set up from nothing keep the whole timeout
+        for line in [
+            "shipcheck: could not clone the VM sc-base-1, starting a new one",
+            "shipcheck: the VM sc-1 did not start, deleting it for start 2 of 3",
+        ] {
+            fs::write(&log, format!("{line}\n")).unwrap();
+            assert!(!no_step(&mut Some(now), later, &log), "{line}");
+            assert!(
+                JOB.contains(
+                    line.split(", ")
+                        .nth(1)
+                        .unwrap()
+                        .split(" 2 of")
+                        .next()
+                        .unwrap()
+                )
+            );
+        }
     }
-    use crate::runner;
-    use crate::runner::tests;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn only_vms_this_home_recorded_are_ever_cleaned_up() {
