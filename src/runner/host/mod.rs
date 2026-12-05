@@ -838,9 +838,20 @@ fn real_dir(dir: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// A new home for one command: an unpredictable name, mode 0700, removed when dropped. In the
-/// system's temp dir, since a Unix socket path under shipcheck's home could pass macOS's 104 bytes
+/// A check's home: the home of a `versions` command and the SBF SDK, which only a build needs
 fn temp_home() -> Result<(tempfile::TempDir, PathBuf), String> {
+    let (dir, path) = version_home()?;
+    sbf_sdk(&path, &jail_path())?;
+    Ok((dir, path))
+}
+
+/**
+ * A new home for one command: an unpredictable name, mode 0700, removed when dropped. In the
+ * system's temp dir, since a Unix socket path under shipcheck's home could pass macOS's 104 bytes.
+ * Every plan makes one for each `versions` command, the daemon's every few seconds, so it holds
+ * links and shims only, and no copy of anything
+ **/
+fn version_home() -> Result<(tempfile::TempDir, PathBuf), String> {
     let dir = tempfile::Builder::new()
         .prefix("shipcheck-")
         .tempdir()
@@ -848,7 +859,6 @@ fn temp_home() -> Result<(tempfile::TempDir, PathBuf), String> {
     let path = dir.path().canonicalize().map_err(|e| e.to_string())?;
     toolchains(&path, &paths::user_dir())?;
     rustup_home(&path, &user_tool("RUSTUP_HOME", ".rustup"))?;
-    sbf_sdk(&path, &jail_path())?;
 
     if cfg!(target_os = "macos") {
         shims(&path)?;
@@ -1051,19 +1061,9 @@ fn sbf_sdk(home: &Path, path: &std::ffi::OsStr) -> Result<(), String> {
     else {
         return Ok(());
     };
-    // cp -R copies links as links, and the SDK is a few hundred KB
-    let copied = Command::new("cp")
-        .arg("-R")
-        .arg(&sdk)
-        .arg(home.join(SBF_SDK))
-        .status()
-        .map_err(|e| format!("cp: {e}"))?;
-
-    if !copied.success() {
-        return Err(format!("could not copy {}", sdk.display()));
-    }
-
-    Ok(())
+    // One clone where the volume can, which is one file event and not one for each of its files.
+    // Links stay links either way
+    clone_dir(&sdk, &home.join(SBF_SDK))
 }
 
 fn toolchains(home: &Path, user: &Path) -> Result<(), String> {
@@ -1327,7 +1327,7 @@ fn version(
     timeout: Duration,
 ) -> Result<String, String> {
     let fail = |why: String| format!("shipcheck.toml [host] versions: {command:?} {why}");
-    let (_dir, home) = temp_home().map_err(fail)?;
+    let (_dir, home) = version_home().map_err(fail)?;
     // The developer's checkout is readable so a toolchain file in it picks the version, never a home
     let repo = real_dir(dir).map_err(fail)?;
 
