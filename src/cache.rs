@@ -4,7 +4,11 @@ use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
 
-/// Everything that decides a run's result, and nothing else
+/**
+ * Everything that decides a run's result, and nothing else. shipcheck's own version is not in it:
+ * each merge to main is a release, so with it every release missed every stored result, and an
+ * upgrade between a run and its `shipcheck post` left the post with no result to find
+ **/
 #[derive(Debug)]
 pub struct KeyInputs<'a> {
     pub tree: &'a str,
@@ -16,7 +20,6 @@ pub struct KeyInputs<'a> {
     pub checks: &'a BTreeMap<String, Check>,
     /// `act --version`, or for host each `versions` command with its output
     pub runner_version: &'a str,
-    pub shipcheck_version: &'a str,
     pub platforms: &'a BTreeMap<String, String>,
 }
 
@@ -45,7 +48,6 @@ pub fn key(inputs: &KeyInputs<'_>) -> String {
         "runner\0{}\n",
         hex(&Sha256::digest(inputs.runner_version))
     ));
-    h.update(format!("shipcheck\0{}\n", inputs.shipcheck_version));
 
     for (label, image) in inputs.platforms {
         h.update(format!("platform\0{label}\0{image}\n"));
@@ -80,7 +82,6 @@ mod tests {
             runner_kind: "act",
             checks: &NO_CHECKS,
             runner_version: "act version 0.2.89",
-            shipcheck_version: "0.1.0",
             platforms,
         }
     }
@@ -105,7 +106,7 @@ mod tests {
         ));
         assert_eq!(
             k,
-            "165071eb660ec49135fc0d918c87ecc187c2223304cfd826ac50f1987bfd4b3d"
+            "bdad2d96ee7ef544e0b31287dadaaf7548b211153abad5d00b999b4c3594aed5"
         );
     }
 
@@ -124,7 +125,7 @@ mod tests {
         mixed.runner_version = "act version 0.2.89\nhost\0cargo --version\0cargo 1.90.0";
         assert_eq!(
             key(&mixed),
-            "b442fd424d6def9eac65d0f1bee96d6ed7e9163e4e7e75bbfebda98435cf6a01"
+            "d5184846d3db1daa241b2751165e4ffe084e371ae44930046eb4ce7ce8689f25"
         );
     }
 
@@ -148,10 +149,6 @@ mod tests {
 
         let mut other = inputs("t1", &workflows, &platforms);
         other.runner_version = "act version 0.2.90";
-        assert_ne!(base, key(&other));
-
-        let mut other = inputs("t1", &workflows, &platforms);
-        other.shipcheck_version = "0.2.0";
         assert_ne!(base, key(&other));
 
         let mut other = inputs("t1", &workflows, &platforms);
