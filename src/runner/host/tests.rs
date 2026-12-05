@@ -1070,8 +1070,18 @@ fn remove_tree_removes_a_symlink_and_never_touches_its_target() {
     fs::create_dir_all(ro.join("m")).unwrap();
     fs::write(ro.join("m/f"), "x").unwrap();
     fs::set_permissions(ro.join("m"), fs::Permissions::from_mode(0o555)).unwrap();
+    // A link in it to a read-only directory elsewhere, which keeps its mode and its file
+    let outside = dir.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("f"), "x").unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o555)).unwrap();
+    std::os::unix::fs::symlink(&outside, ro.join("out")).unwrap();
     remove_tree(&ro);
     assert!(!ro.exists());
+    let mode = fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o555, "a directory behind a link changed mode");
+    assert!(outside.join("f").exists());
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]

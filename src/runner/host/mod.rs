@@ -294,18 +294,37 @@ fn remove_tree(dir: &Path) {
         Err(_) => return,
     }
 
-    // The system's chmod, never one earlier on PATH such as coreutils' gnubin on macOS
-    let chmod = ["/bin/chmod", "/usr/bin/chmod"]
-        .into_iter()
-        .find(|c| Path::new(c).exists())
-        .unwrap_or("chmod");
-    let _ = Command::new(chmod)
-        .arg("-R")
-        .arg("u+rwx")
-        .arg(dir)
-        .stderr(Stdio::null())
-        .status();
+    // Most trees go as they are. Only a directory without permission stops a delete, so only
+    // those change mode: a chmod of every file was more file events than the delete itself
+    if fs::remove_dir_all(dir).is_ok() {
+        return;
+    }
+
+    open_dirs(dir);
     let _ = fs::remove_dir_all(dir);
+}
+
+/// Gives the user every permission on each directory in `dir`, never through a symlink
+fn open_dirs(dir: &Path) {
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return;
+    };
+
+    if !meta.is_dir() {
+        return;
+    }
+
+    let mode = meta.permissions().mode();
+
+    if mode & 0o700 != 0o700 {
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700));
+    }
+
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            open_dirs(&entry.path());
+        }
+    }
 }
 
 /// Copies `src` to the new path `dst`, sharing blocks where the file system can
