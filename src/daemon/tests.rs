@@ -37,12 +37,12 @@ fn a_claim_goes_stale_once_every_attempt_could_have_timed_out() {
     let mut config: RepoConfig = toml::from_str("").unwrap();
     assert_eq!(
         stale_after(&config),
-        70 * 60,
-        "30 minutes, 2 attempts, 10 to set up"
+        40 * 60,
+        "30 minutes, one attempt, 10 to set up"
     );
     config.timeout_minutes = 10;
-    config.retries = 0;
-    assert_eq!(stale_after(&config), 20 * 60);
+    config.retries = 1;
+    assert_eq!(stale_after(&config), 30 * 60, "10 minutes, 2 attempts");
 }
 
 #[test]
