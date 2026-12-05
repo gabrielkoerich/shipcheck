@@ -1917,7 +1917,12 @@ fn finish_job(dir: &Path, template: Option<&Path>, link: Option<&str>, say: &dyn
 
     match restored {
         Some(Ok(())) => {
-            if let Some(Err(e)) = template.map(|t| git_cow::warm(dir, t)) {
+            // At most once an hour: a warm deletes the template's old build output file by file,
+            // and after every job that was hundreds of thousands of file events
+            let warmed =
+                template.map(|t| git_cow::warm_if_due(dir, t, &git_cow::Options::default()));
+
+            if let Some(Err(e)) = warmed {
                 say(format!("could not warm the template: {e}"));
             }
         }
