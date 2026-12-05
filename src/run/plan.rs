@@ -126,7 +126,6 @@ pub fn plan(cwd: &Path, rev: &str, base_ref: &str) -> Result<Plan, String> {
             runner_kind: runners.kind(),
             checks: &config.host.checks,
             runner_version: &tools,
-            shipcheck_version: env!("CARGO_PKG_VERSION"),
             platforms: &platforms,
         })
     };
