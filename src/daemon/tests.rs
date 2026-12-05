@@ -757,14 +757,19 @@ fn a_pr_that_left_checks_the_tip_when_only_github_can_say_it_merged() {
 
     // Through the service, which reads no closed PR
     let mut left = heads(1);
-    assert!(merges(
-        "acme/app",
-        &Fake::default(),
-        &open,
-        &mut left,
-        "main"
-    ));
+    assert!(merges("acme/app", &Fake::default(), &open, &mut left, "main").into_base);
     assert_eq!(left.len(), 1, "the PR that left is forgotten");
+
+    // Its head is named, so its runs can stop, unless the base's tip or an open PR is that commit
+    let gone = merges("acme/app", &Fake::default(), &open, &mut heads(1), "main");
+    assert_eq!(gone.heads, ["a"]);
+    assert_eq!(orphans(&gone.heads, "tip", &open), ["a"]);
+    assert!(
+        orphans(&gone.heads, "a", &open).is_empty(),
+        "a fast-forward merge"
+    );
+    let same = ["b".to_string(), String::new()];
+    assert!(orphans(&same, "tip", &open).is_empty(), "an open PR's head");
 
     let closed = |merged: bool, base: &str| Fake {
         pull: Some(serde_json::json!({
@@ -774,36 +779,39 @@ fn a_pr_that_left_checks_the_tip_when_only_github_can_say_it_merged() {
         })),
         ..Fake::default()
     };
-    assert!(merges(
-        "acme/app",
-        &closed(true, "main"),
-        &open,
-        &mut heads(1),
-        "main"
-    ));
-    assert!(!merges(
-        "acme/app",
-        &closed(false, "main"),
-        &open,
-        &mut heads(1),
-        "main"
-    ));
-    assert!(!merges(
-        "acme/app",
-        &closed(true, "dev"),
-        &open,
-        &mut heads(1),
-        "main"
-    ));
+    assert!(
+        merges(
+            "acme/app",
+            &closed(true, "main"),
+            &open,
+            &mut heads(1),
+            "main"
+        )
+        .into_base
+    );
+    assert!(
+        !merges(
+            "acme/app",
+            &closed(false, "main"),
+            &open,
+            &mut heads(1),
+            "main"
+        )
+        .into_base
+    );
+    assert!(
+        !merges(
+            "acme/app",
+            &closed(true, "dev"),
+            &open,
+            &mut heads(1),
+            "main"
+        )
+        .into_base
+    );
 
     let mut still = heads(2);
-    assert!(!merges(
-        "acme/app",
-        &Fake::default(),
-        &open,
-        &mut still,
-        "main"
-    ));
+    assert!(!merges("acme/app", &Fake::default(), &open, &mut still, "main").into_base);
     assert_eq!(still.len(), 1);
 }
 
