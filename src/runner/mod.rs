@@ -16,7 +16,7 @@ pub trait Runner: Sync {
     /// Name and version, part of the cache key
     fn identity(&self) -> Result<String, String>;
 
-    /// Refuses to run on a host whose isolation is known to be broken. Called once per run
+    /// Refuses to run on a host whose isolation is known to be broken. Called before the queue, and again with the slot
     fn preflight(&self) -> Result<(), String> {
         Ok(())
     }

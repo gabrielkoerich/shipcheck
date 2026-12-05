@@ -570,6 +570,14 @@ fn execute(
     jobs: Option<&mpsc::Sender<JobDone>>,
     reuse: Reuse,
 ) -> Result<Entry, String> {
+    // Before the queue, so a run whose engine is down fails at once and not after its wait for a
+    // slot. Made first, so the slot is given back before the runners remove what they kept
+    let runners = Runners::new(&plan.config, &plan.repo);
+
+    for runner in runners.all() {
+        runner.preflight()?;
+    }
+
     let (_runner, note) = claim_runner(plan, say)?;
     let home = home();
     // Results, logs, secrets and the App key live here, other users of the machine read none of it
@@ -582,8 +590,8 @@ fn execute(
     let slots = home.join("runs").join(&id);
     fs::create_dir_all(&slots).map_err(|e| e.to_string())?;
     let (slot, slot_file) = claim_slot(&slots)?;
-    let runners = Runners::new(&plan.config, &plan.repo);
 
+    // Again with the slot, since the engine may have stopped while the run waited
     for runner in runners.all() {
         runner.preflight()?;
     }
