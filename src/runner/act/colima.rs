@@ -51,6 +51,22 @@ mkdir -p "$HOME/w" "$HOME/sc"
 /// The exit code of the job script when the VM failed before act started
 const NOT_STARTED: i32 = 125;
 
+/// The exit code of a job stopped because it reached no step in `FIRST_STEP`, as `timeout(1)` gives
+const NO_STEP: i32 = 124;
+
+/// How long a clone of the base may take to boot, take the tree and reach the job's first step.
+/// It takes about a minute. Without a limit a VM start that hung used the job's whole timeout
+const FIRST_STEP: Duration = Duration::from_secs(300);
+
+/**
+ * Whether the job is past `start_by` with no step started, looked at once: the limit is taken, so
+ * a job that started is never asked again
+ **/
+fn no_step(start_by: &mut Option<Instant>, now: Instant, log: &Path) -> bool {
+    start_by.take_if(|by| now > *by).is_some()
+        && !fs::read(log).is_ok_and(|l| String::from_utf8_lossy(&l).contains("shipcheck-start "))
+}
+
 /**
  * colima's home is `$COLIMA_HOME`, else `~/.colima` when it exists, else `~/.config/colima`. `gone`
  * deletes a profile's VM and then its data disk: colima makes the disk before the VM, and when VZ
@@ -696,6 +712,9 @@ impl Engine for Colima {
                 }
             };
 
+            // Only a clone of the base, since a VM set up from nothing installs its packages first
+            let mut start_by = (!base.is_empty()).then(|| Instant::now() + FIRST_STEP);
+
             loop {
                 let ended = runner::has_exited(child.id());
 
@@ -704,8 +723,10 @@ impl Engine for Colima {
                     break Ok(child.wait().map_err(|e| e.to_string())?.code());
                 }
 
+                let stuck = no_step(&mut start_by, Instant::now(), log_path);
+
                 // A child shipcheck cannot see end is stopped as on a timeout
-                if ended.is_err() || Instant::now() > deadline {
+                if ended.is_err() || Instant::now() > deadline || stuck {
                     // The group, so `colima ssh` and act's side go too
                     runner::signal_group(child.id(), libc::SIGKILL);
 
@@ -715,6 +736,20 @@ impl Engine for Colima {
 
                     exited();
                     let _ = child.wait();
+
+                    if stuck {
+                        // No step ran, so the run counts it as the engine's failure and tries again
+                        if let Ok(mut log) = fs::OpenOptions::new().append(true).open(log_path) {
+                            let _ = writeln!(
+                                log,
+                                "shipcheck: the VM reached no step of the job in {}s, so the attempt was stopped",
+                                FIRST_STEP.as_secs()
+                            );
+                        }
+
+                        break Ok(Some(NO_STEP));
+                    }
+
                     break Ok(None);
                 }
 
@@ -798,6 +833,27 @@ impl Engine for Colima {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_with_no_step_by_the_limit_is_stuck_and_one_that_started_is_never_asked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("job.log");
+        fs::write(&log, "booting\n").unwrap();
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+
+        let mut start_by = Some(later);
+        assert!(!no_step(&mut start_by, now, &log), "before the limit");
+        assert_eq!(start_by, Some(later));
+        assert!(no_step(&mut start_by, later + Duration::from_secs(1), &log));
+        assert_eq!(start_by, None);
+
+        fs::write(&log, "[CI/a]   | shipcheck-start n a\n").unwrap();
+        let mut start_by = Some(now);
+        assert!(!no_step(&mut start_by, later, &log), "a step started");
+        assert_eq!(start_by, None, "the limit is looked at once");
+        assert!(!no_step(&mut None, later, &log), "no limit without a base");
+    }
     use crate::runner;
     use crate::runner::tests;
     use std::os::unix::fs::PermissionsExt;
