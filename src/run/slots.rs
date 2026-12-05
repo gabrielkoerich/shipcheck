@@ -127,7 +127,31 @@ impl Ticket {
     fn name(&self) -> &std::ffi::OsStr {
         self.path.file_name().unwrap_or_default()
     }
+
+    /**
+     * Moves a ticket of the hooks or the daemon into the class of `shipcheck run`, with the arrival
+     * it had. It then sorts ahead of every run that came after it, so runs started by hand cannot
+     * keep overtaking it. The lock is the open file's and stays through the rename
+     **/
+    pub(super) fn promote(&mut self) -> Result<(), String> {
+        let name = self.name().to_string_lossy().into_owned();
+
+        let Some(rest) = name.strip_prefix("1-") else {
+            return Ok(());
+        };
+        let aged = self.path.with_file_name(format!("0-{rest}"));
+        fs::rename(&self.path, &aged).map_err(|e| format!("{}: {e}", aged.display()))?;
+        self.path = aged;
+        Ok(())
+    }
 }
+
+/**
+ * How long a run of the hooks or the daemon waits behind runs started by hand before it is
+ * promoted. A PR's checks come from these runs, and agents running `shipcheck run` in a loop kept
+ * one waiting for 35 minutes
+ **/
+const PROMOTE_AFTER_S: u64 = 600;
 
 impl Drop for Ticket {
     fn drop(&mut self) {
@@ -143,25 +167,27 @@ pub(super) enum QueueStep {
 
 pub(super) fn queue_step(dir: &Path, ticket: &Ticket, slots: usize) -> Result<QueueStep, String> {
     let queue = dir.join("queue");
-    let mine = ticket.name();
-    let mut names: Vec<_> = fs::read_dir(&queue)
+    let mine = ticket.name().to_string_lossy().into_owned();
+    let names: Vec<String> = fs::read_dir(&queue)
         .map_err(|e| format!("{}: {e}", queue.display()))?
-        .filter_map(|e| e.ok().map(|e| e.file_name()))
-        .filter(|n| !n.to_string_lossy().starts_with('.'))
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| !n.starts_with('.') && *n != mine)
         .collect();
-    names.sort();
+    // Repositories take turns, so a ticket is ahead when its repository has fewer runs going
+    let going = queue::going(dir);
+    let my_turn = queue::turn(&going, &queue::read(&ticket.path).repo, &mine);
     let mut ahead = 0;
 
-    for name in names.iter().take_while(|n| n.as_os_str() < mine) {
-        let path = queue.join(name);
+    for name in names {
+        let path = queue.join(&name);
 
         // A ticket nobody holds belongs to a run that is gone
         match fs::OpenOptions::new().read(true).write(true).open(&path) {
             Ok(f) if f.try_lock().is_ok() => {
                 let _ = fs::remove_file(&path);
             }
-            Ok(_) => ahead += 1,
-            Err(_) => {}
+            Ok(_) if queue::turn(&going, &queue::read(&path).repo, &name) < my_turn => ahead += 1,
+            _ => {}
         }
     }
 
@@ -198,10 +224,17 @@ pub(super) fn claim_runner(
         queued_unix: unix_now(),
         ..queue::Run::default()
     };
-    let ticket = Ticket::take(&dir.join("queue"), priority, &run)?;
+    let mut ticket = Ticket::take(&dir.join("queue"), priority, &run)?;
     let mut told = None;
+    let mut promoted = priority == 0;
 
     loop {
+        if !promoted && unix_now().saturating_sub(run.queued_unix) >= PROMOTE_AFTER_S {
+            ticket.promote()?;
+            promoted = true;
+            say("waited 10 minutes, so runs started after this one no longer go ahead of it");
+        }
+
         match queue_step(&dir, &ticket, max_runs())? {
             QueueStep::Slot(lock, n) => {
                 WAITING_FOR_SLOT.store(false, Ordering::Relaxed);

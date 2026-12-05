@@ -26,6 +26,8 @@ pub struct Run {
     pub started_unix: Option<u64>,
     /// The jobs going now, as `<file>/<job>`
     pub jobs: Vec<String>,
+    /// A queued run of the hooks or the daemon that waited long enough to go ahead of new runs
+    pub promoted: bool,
 }
 
 /// The note of a run that holds slot `n`, removed when the run ends
@@ -98,7 +100,41 @@ fn held(path: &Path) -> bool {
         .is_ok_and(|f| f.try_lock().is_err())
 }
 
-fn read(path: &Path) -> Run {
+/**
+ * A waiting run's turn, smallest first: how many runs of its repository hold a slot now, then its
+ * ticket's name, which is its class and its arrival. So a free slot goes to the repository with
+ * the fewest runs going, and one repository with many runs queued cannot keep every slot while
+ * another waits. With one repository waiting, the order is the tickets' own
+ **/
+pub(super) fn turn(going: &[String], repo: &str, name: &str) -> (usize, String) {
+    let runs = going.iter().filter(|g| g.as_str() == repo).count();
+    (runs, name.to_string())
+}
+
+/**
+ * The repository of each run that holds a slot, from the notes beside the slots. Every note, so
+ * runs with different `SHIPCHECK_MAX_RUNS` see the same order. Read without the slots' locks,
+ * which every waiting run would otherwise take twice a second, so a note a killed run left counts
+ * only while its process lives
+ **/
+pub(super) fn going(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|note| note.extension().is_some_and(|x| x == "run"))
+        .map(|note| read(&note))
+        .filter(|run| alive(run.pid))
+        .map(|run| run.repo)
+        .collect()
+}
+
+fn alive(pid: u32) -> bool {
+    // SAFETY: signal 0 sends nothing, it only asks whether the process exists
+    libc::pid_t::try_from(pid).is_ok_and(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0)
+}
+
+pub(super) fn read(path: &Path) -> Run {
     fs::read(path)
         .ok()
         .and_then(|text| serde_json::from_slice(&text).ok())
@@ -165,13 +201,20 @@ pub fn list(dir: &Path, now: u64) -> Vec<Value> {
         .collect();
     running.sort_by_key(|r| r.started_unix);
     let queue = dir.join("queue");
-    let queued: Vec<Run> = names(&queue)
-        .iter()
+    let repos: Vec<String> = running.iter().map(|r| r.repo.clone()).collect();
+    let mut tickets: Vec<(String, Run)> = names(&queue)
+        .into_iter()
         .filter(|n| held(&queue.join(n)))
-        .map(|n| read(&queue.join(n)))
+        .map(|n| {
+            let run = read(&queue.join(&n));
+            let promoted = n.starts_with("0-") && run.trigger != "cli";
+            (n, Run { promoted, ..run })
+        })
         // A run takes its slot before it drops its ticket, so for a moment it has both
-        .filter(|q| !running.iter().any(|r| r.pid == q.pid && q.pid != 0))
+        .filter(|(_, q)| !running.iter().any(|r| r.pid == q.pid && q.pid != 0))
         .collect();
+    tickets.sort_by_key(|(name, run)| turn(&repos, &run.repo, name));
+    let queued: Vec<Run> = tickets.into_iter().map(|(_, run)| run).collect();
 
     running
         .iter()
@@ -235,7 +278,8 @@ pub enum Arrival {
 /**
  * Gives every row its repository's typical time as `estimate_s`, and every queued row the wait
  * until it starts as `wait_s`. Returns the wait of a run that arrives now: `shipcheck run` when
- * `Arrival::Cli`, which goes ahead of the queued runs the hooks and the daemon started
+ * `Arrival::Cli`, which goes ahead of the queued runs the hooks and the daemon started. It does
+ * not model the turns repositories take
  **/
 pub fn forecast(
     rows: &mut [Value],
@@ -264,7 +308,9 @@ pub fn forecast(
         .collect();
     let ahead: Vec<&&Value> = queued
         .iter()
-        .filter(|r| arrival == Arrival::Background || r["trigger"] == "cli")
+        .filter(|r| {
+            arrival == Arrival::Background || r["trigger"] == "cli" || r["promoted"] == true
+        })
         .collect();
     let first: Vec<u64> = ahead.iter().map(|r| takes(r).unwrap_or_default()).collect();
     let wait = Wait {
