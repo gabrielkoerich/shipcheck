@@ -1,6 +1,6 @@
 use crate::base::remote_base_sha;
 use crate::clock::{clock, timing, unix_now};
-use crate::config::{Check, RepoConfig};
+use crate::config::{Check, RepoConfig, RunnerKind};
 use crate::git::{git, repo_id};
 use crate::paths::{git_lock_in, home, log_dir, partial_log_dir, secrets_file};
 use crate::runner::{act, host};
@@ -595,6 +595,7 @@ fn execute(
     {
         let _git = git_lock(&id)?;
         remove_checkouts(plan, &runners, &slot);
+        remove_host_templates(&plan.repo, &templates.join(HOST));
     }
 
     // Before one checkout per job, the template was a single clone at this path
@@ -850,11 +851,11 @@ pub const UNSANDBOXED: &str = "runs outside the sandbox, as `sandbox = false` on
 )]
 fn run_host(ctx: &Ctx<'_>, say: &mut dyn FnMut(&str)) -> Result<WorkflowResult, String> {
     let checks = &ctx.plan.config.host.checks;
-    let (templates, checkouts) = (ctx.templates.join(HOST), ctx.slot.join(HOST));
-    fs::create_dir_all(&templates).map_err(|e| e.to_string())?;
+    let checkouts = ctx.slot.join(HOST);
     fs::create_dir_all(&checkouts).map_err(|e| e.to_string())?;
     fs::create_dir_all(ctx.logs.join(HOST)).map_err(|e| e.to_string())?;
-    git_cow::can_clone(&templates, &checkouts);
+    // One probe for every check, as for a workflow's jobs
+    git_cow::can_clone(&ctx.plan.repo, &checkouts);
     let deadline = Instant::now() + Duration::from_secs(ctx.plan.config.timeout_minutes * 60);
 
     if host::loose_sandbox() {
@@ -1648,7 +1649,10 @@ fn try_job(
     let _going = ctx.note.job(format!("{file}/{job}"));
     timing(file, job, "slot wait", waited);
     let dir = ctx.slot.join(file).join(job);
-    let template = ctx.templates.join(file).join(job);
+    // A host check's checkout is cloned from the developer's own, so it has no template
+    let template =
+        (runner_of(file) != RunnerKind::Host).then(|| ctx.templates.join(file).join(job));
+    let template = template.as_deref();
     let log_path = ctx.logs.join(file).join(format!("{job}.log"));
     let say = |m: String| {
         let _ = tx.send(Msg::Say(m));
@@ -1685,7 +1689,7 @@ fn try_job(
             let _git = git_lock(ctx.repo_id)?;
             timing(file, job, "git lock wait", at);
             let at = Instant::now();
-            checkout(ctx, runner_of(file), &template, &dir, &say)?;
+            checkout(ctx, template, &dir, &say)?;
             timing(file, job, "git-cow clone", at);
         }
 
@@ -1759,7 +1763,7 @@ fn try_job(
         });
 
         let at = Instant::now();
-        finish_job(&dir, &template, link.as_deref(), &say);
+        finish_job(&dir, template, link.as_deref(), &say);
         timing(file, job, "warm and empty", at);
         let outcome = outcome?;
 
@@ -1885,8 +1889,21 @@ fn keep_attempt_log(log_path: &Path, attempt: u32) -> Result<PathBuf, String> {
  * checkout, where the job's own `.git` could name commands such as `core.fsmonitor` that git starts
  * on the host. So the worktree's `.git` file, which points into the host repository, goes back first
  **/
-fn finish_job(dir: &Path, template: &Path, link: Option<&str>, say: &dyn Fn(String)) {
-    let restored = link.map(|link| {
+/// Removes the templates older versions kept for host checks, a copy of the build output each
+fn remove_host_templates(repo: &Path, host: &Path) {
+    let Ok(jobs) = fs::read_dir(host) else {
+        return;
+    };
+
+    for job in jobs.flatten().filter(|j| j.path().is_dir()) {
+        let _ = git_cow::remove_template(repo, &job.path());
+    }
+
+    let _ = fs::remove_dir_all(host);
+}
+
+fn finish_job(dir: &Path, template: Option<&Path>, link: Option<&str>, say: &dyn Fn(String)) {
+    let restored = link.filter(|_| template.is_some()).map(|link| {
         let git = dir.join(".git");
 
         if fs::symlink_metadata(&git).is_ok_and(|m| m.is_dir()) {
@@ -1900,7 +1917,7 @@ fn finish_job(dir: &Path, template: &Path, link: Option<&str>, say: &dyn Fn(Stri
 
     match restored {
         Some(Ok(())) => {
-            if let Err(e) = git_cow::warm(dir, template) {
+            if let Some(Err(e)) = template.map(|t| git_cow::warm(dir, t)) {
                 say(format!("could not warm the template: {e}"));
             }
         }

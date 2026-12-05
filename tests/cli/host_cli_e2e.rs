@@ -481,7 +481,10 @@ fn clean_removes_this_repository_and_all_the_results() {
     repo.commit("marker");
     assert_eq!(repo.shipcheck(&["run", "--no-fetch"]).0, Some(0));
     let templates = repo.home.join("templates");
-    assert!(templates.read_dir().unwrap().next().is_some());
+    assert!(
+        templates.read_dir().unwrap().next().is_none(),
+        "a host check keeps no template"
+    );
 
     let (code, out) = repo.shipcheck(&["clean"]);
     assert_eq!(code, Some(0), "{out}");

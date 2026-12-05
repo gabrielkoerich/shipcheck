@@ -32,7 +32,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-// `deps` checks the template was warmed from the developer's gitignored `deps/`, or on a volume
+// `deps` checks the clone came with the developer's gitignored `deps/`, or on a volume
 // that cannot clone, as CI's ext4, that the plain worktree has none. `env` passes only when the
 // token stays out, `marker` only on a tree that has marker.txt. `jail` writes in its clone and its
 // home, and tries the user's real home and a path outside the clone, which the test checks stay empty.
