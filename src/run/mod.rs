@@ -7,7 +7,7 @@ use crate::runner::{act, host};
 use crate::ui::printable;
 use crate::workflow::{WORKFLOWS, false_on_every_pr};
 use crate::{secret, workflow};
-use checkout::{checkout, empty_dir, remove_planted_links, standalone_git};
+use checkout::{checkout, empty_dir, remove_planted_links, settle, standalone_git};
 use plan::{Graphs, act_jobs, as_run_body, file_name, names_job};
 use reuse::{Previous, Reuse, link_branch, previous};
 use slots::{claim_runner, claim_slot, nonce};
@@ -1692,6 +1692,10 @@ fn try_job(
             checkout(ctx, template, &dir, &say)?;
             timing(file, job, "git-cow clone", at);
         }
+
+        let at = Instant::now();
+        settle(ctx, &dir)?;
+        timing(file, job, "touch and verify", at);
 
         let at = Instant::now();
         let link = standalone_git(&dir, &ctx.plan.sha)?;
