@@ -112,14 +112,17 @@ pub(super) fn turn(going: &[String], repo: &str, name: &str) -> (usize, String) 
 }
 
 /**
- * The repository of each run that holds one of the machine's `slots`, from the notes beside them.
- * Read without the slots' locks, which every waiting run would otherwise take twice a second, so
- * a note a killed run left counts only while its process lives
+ * The repository of each run that holds a slot, from the notes beside the slots. Every note, so
+ * runs with different `SHIPCHECK_MAX_RUNS` see the same order. Read without the slots' locks,
+ * which every waiting run would otherwise take twice a second, so a note a killed run left counts
+ * only while its process lives
  **/
-pub(super) fn going(dir: &Path, slots: usize) -> Vec<String> {
-    (0..slots)
-        .map(|n| dir.join(format!("{n}.run")))
-        .filter(|note| note.exists())
+pub(super) fn going(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|note| note.extension().is_some_and(|x| x == "run"))
         .map(|note| read(&note))
         .filter(|run| alive(run.pid))
         .map(|run| run.repo)
@@ -275,7 +278,8 @@ pub enum Arrival {
 /**
  * Gives every row its repository's typical time as `estimate_s`, and every queued row the wait
  * until it starts as `wait_s`. Returns the wait of a run that arrives now: `shipcheck run` when
- * `Arrival::Cli`, which goes ahead of the queued runs the hooks and the daemon started
+ * `Arrival::Cli`, which goes ahead of the queued runs the hooks and the daemon started. It does
+ * not model the turns repositories take
  **/
 pub fn forecast(
     rows: &mut [Value],

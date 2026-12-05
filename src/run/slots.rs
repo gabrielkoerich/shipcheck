@@ -146,9 +146,11 @@ impl Ticket {
     }
 }
 
-/// How long a run of the hooks or the daemon waits behind runs started by hand before it is
-/// promoted. A PR's checks come from these runs, and agents running `shipcheck run` in a loop kept
-/// one waiting for 35 minutes
+/**
+ * How long a run of the hooks or the daemon waits behind runs started by hand before it is
+ * promoted. A PR's checks come from these runs, and agents running `shipcheck run` in a loop kept
+ * one waiting for 35 minutes
+ **/
 const PROMOTE_AFTER_S: u64 = 600;
 
 impl Drop for Ticket {
@@ -172,7 +174,7 @@ pub(super) fn queue_step(dir: &Path, ticket: &Ticket, slots: usize) -> Result<Qu
         .filter(|n| !n.starts_with('.') && *n != mine)
         .collect();
     // Repositories take turns, so a ticket is ahead when its repository has fewer runs going
-    let going = queue::going(dir, slots);
+    let going = queue::going(dir);
     let my_turn = queue::turn(&going, &queue::read(&ticket.path).repo, &mine);
     let mut ahead = 0;
 
