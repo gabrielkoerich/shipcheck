@@ -411,7 +411,8 @@ fn cycle(
 ) -> Result<bool, String> {
     let base_branch = entry.base.strip_prefix("origin/").unwrap_or(&entry.base);
     let open = sender.open_prs()?;
-    let merged = merges(repo, sender, &open, heads, base_branch);
+    let left = merges(repo, sender, &open, heads, base_branch);
+    let merged = left.into_base;
 
     // A merge or a push moved the base, whose tip gets checks of its own, the ones a status badge reads
     if (merged || look == Tip::Look)
@@ -445,6 +446,7 @@ fn cycle(
         }
     }
 
+    stop_orphans(repo, &left.heads, &base_tip(entry), &open);
     let prs = into_base(open, &entry.base);
 
     track_heads(repo, &prs, heads, sender);
@@ -646,14 +648,44 @@ fn abandoned(
 
 /// Records `pr_merged` for each PR the daemon checked that left the open list merged, one GET each,
 /// and says whether one of them may have merged into `base_branch`
+/// What the PRs that left the open list mean for their repository
+#[derive(Debug, Default, PartialEq)]
+struct Left {
+    /// One merged into the base, or may have, so the base's tip is checked
+    into_base: bool,
+    /// The head of each PR that merged or closed, whose runs nobody waits for
+    heads: Vec<String>,
+}
+
+/// The heads whose runs stop: those of the PRs that left, unless the base's tip or an open PR is
+/// that commit too, as after a fast-forward merge
+fn orphans<'a>(left: &'a [String], tip: &str, open: &[OpenPr]) -> Vec<&'a str> {
+    left.iter()
+        .map(String::as_str)
+        .filter(|sha| !sha.is_empty() && *sha != tip && !open.iter().any(|pr| pr.sha == *sha))
+        .collect()
+}
+
+/// Stops the runs this machine started for a PR that merged or closed, which held a run slot for
+/// a check nobody reads
+fn stop_orphans(repo: &str, left: &[String], tip: &str, open: &[OpenPr]) {
+    for sha in orphans(left, tip, open) {
+        if background::running_here(repo, sha, Runs::Any) {
+            background::stop_here(repo, sha);
+            let short = sha.get(..12).unwrap_or(sha);
+            println!("{repo}: stopped the runs of {short}, its PR merged or closed");
+        }
+    }
+}
+
 fn merges(
     repo: &str,
     sender: &impl Remote,
     open: &[OpenPr],
     heads: &mut BTreeMap<(String, u64), String>,
     base_branch: &str,
-) -> bool {
-    let mut into_base = false;
+) -> Left {
+    let mut left = Left::default();
     let gone: Vec<(String, u64)> = heads
         .keys()
         .filter(|(r, n)| r == repo && !open.iter().any(|pr| pr.number == *n))
@@ -666,8 +698,8 @@ fn merges(
             // The hosted service reads no closed PR, so any PR that left may have merged. A tip that
             // has its check costs one read
             Ok(None) => {
-                heads.remove(&key);
-                into_base = true;
+                left.heads.extend(heads.remove(&key));
+                left.into_base = true;
                 continue;
             }
             Err(e) => {
@@ -682,9 +714,10 @@ fn merges(
         }
 
         let sha = heads.remove(&key).unwrap_or_default();
+        left.heads.push(sha.clone());
 
         if pr["merged_at"].is_string() {
-            into_base |= pr["base"]["ref"] == base_branch;
+            left.into_base |= pr["base"]["ref"] == base_branch;
             let fields = serde_json::json!({
                 "pr": key.1,
                 "sha": sha,
@@ -697,7 +730,7 @@ fn merges(
         }
     }
 
-    into_base
+    left
 }
 
 /**
