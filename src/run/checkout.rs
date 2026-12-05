@@ -20,10 +20,17 @@ pub(super) fn checkout(
     }
 
     match template {
-        Some(template) => from_template(ctx, template, dir, say)?,
-        None => from_checkout(ctx, dir, say)?,
+        Some(template) => from_template(ctx, template, dir, say),
+        None => from_checkout(ctx, dir, say),
     }
+}
 
+/**
+ * Makes the job's files newer than the cloned build output, then proves they are the tested tree.
+ * After `checkout` and outside the repository's git lock: both read every tracked file and change
+ * no worktree entry, and under the lock every job of every run of the repository did them in turn
+ **/
+pub(super) fn settle(ctx: &Ctx<'_>, dir: &Path) -> Result<(), String> {
     touch_tracked(dir)?;
     verify_checkout(dir, &ctx.plan.tree)
 }
