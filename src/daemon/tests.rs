@@ -1148,3 +1148,24 @@ git fetch -q origin
         "{said:?}"
     );
 }
+
+#[test]
+fn a_waiting_head_whose_run_goes_here_is_planned_once_a_minute() {
+    let id = ("acme/app".to_string(), "a".to_string());
+    let now = Instant::now();
+    let mut waiting = Waiting::default();
+    let (going, gone) = (|_: &Head| true, |_: &Head| false);
+    assert!(!waiting.rest_or_plan(&id, &going), "not waiting yet");
+    waiting.since.insert(id.clone(), now);
+    assert!(waiting.resting(&id, &going), "planned a moment ago");
+    assert!(!waiting.resting(&id, &gone), "its run ended");
+
+    if let Some(old) = now.checked_sub(REPLAN) {
+        waiting.planned.insert(id.clone(), old);
+        assert!(!waiting.rest_or_plan(&id, &going), "a minute passed");
+        assert!(waiting.resting(&id, &going), "and it was planned again");
+    }
+
+    waiting.forget(&id);
+    assert!(!waiting.resting(&id, &going));
+}

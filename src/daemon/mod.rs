@@ -57,7 +57,7 @@ const QUIET: Duration = Duration::from_mins(15);
 pub fn serve(home_ok: MovedHome) -> ! {
     let mut senders: BTreeMap<String, Sender> = BTreeMap::new();
     let mut done: HashSet<(String, String)> = HashSet::new();
-    let mut waiting: HashMap<(String, String), Instant> = HashMap::new();
+    let mut waiting = Waiting::default();
     let mut said: HashSet<String> = HashSet::new();
     // The head each PR had when the daemon last checked it, to see merges and new heads
     let mut heads: BTreeMap<(String, u64), String> = BTreeMap::new();
@@ -467,11 +467,8 @@ fn cycle(
     }
 
     let id = |pr: &OpenPr| (repo.to_string(), pr.sha.clone());
-    if prs
-        .iter()
-        .all(|pr| done.contains(&id(pr)) && !unconfigured.contains_key(&id(pr)))
-    {
-        return Ok(true);
+    if let Some(settled) = nothing_to_do(waiting, &prs, done, unconfigured, repo) {
+        return Ok(settled);
     }
 
     if !git(entry, &["fetch", "-q", "origin", base_branch]) {
@@ -487,12 +484,15 @@ fn cycle(
     for pr in prs {
         let id = (repo.to_string(), pr.sha.clone());
 
-        if done.contains(&id) {
+        if done.contains(&id) || waiting.rest_or_plan(&id, &posting_here) {
             continue;
         }
 
         // One PR that cannot be checked must not hold back the others
-        let since = waiting.get(&id).map_or(Duration::ZERO, Instant::elapsed);
+        let since = waiting
+            .since
+            .get(&id)
+            .map_or(Duration::ZERO, Instant::elapsed);
 
         let start = |plan: &run::Plan, name: &str| {
             background::start(
@@ -510,7 +510,7 @@ fn cycle(
             Ok(Some(verdict)) => {
                 println!("{repo}#{}: {verdict} on {}", pr.number, &pr.sha[..12]);
                 heads.insert((repo.to_string(), pr.number), pr.sha.clone());
-                waiting.remove(&id);
+                waiting.forget(&id);
 
                 if verdict == NO_CONFIG {
                     unconfigured.insert(id.clone(), tip.clone());
@@ -519,7 +519,7 @@ fn cycle(
                 done.insert(id);
             }
             Ok(None) => {
-                if let std::collections::hash_map::Entry::Vacant(e) = waiting.entry(id) {
+                if let std::collections::hash_map::Entry::Vacant(e) = waiting.since.entry(id) {
                     e.insert(Instant::now());
                     println!("{repo}#{}: waiting on {}", pr.number, &pr.sha[..12]);
                 }
@@ -593,13 +593,81 @@ fn into_base(open: Vec<OpenPr>, base: &str) -> Vec<OpenPr> {
 
 type State<'a> = (
     &'a mut HashSet<(String, String)>,
-    &'a mut HashMap<(String, String), Instant>,
+    &'a mut Waiting,
     &'a mut BTreeMap<(String, u64), String>,
     &'a mut BTreeMap<(String, u64), String>,
     &'a mut HashMap<(String, String), String>,
 );
 
 const NO_CONFIG: &str = "not checked, no shipcheck.toml on main";
+
+/// How often the daemon plans a waiting head again while its run goes on this machine
+const REPLAN: Duration = Duration::from_secs(60);
+
+type Head = (String, String);
+
+/// The heads that wait for a result: since when, and when the daemon last planned each
+#[derive(Debug, Default)]
+struct Waiting {
+    since: HashMap<Head, Instant>,
+    planned: HashMap<Head, Instant>,
+}
+
+impl Waiting {
+    /**
+     * Whether a waiting head is left alone this poll: its run goes here, which posts its own
+     * checks, and the daemon planned it within `REPLAN`. A plan starts about 15 processes and a
+     * sandbox for each `versions` command, and every poll made one for each head in the queue
+     **/
+    fn resting(&self, id: &Head, going: &dyn Fn(&Head) -> bool) -> bool {
+        self.since.contains_key(id)
+            && self.planned.get(id).is_some_and(|at| at.elapsed() < REPLAN)
+            && going(id)
+    }
+
+    /// [`Waiting::resting`], and a head that does not rest is planned now
+    fn rest_or_plan(&mut self, id: &Head, going: &dyn Fn(&Head) -> bool) -> bool {
+        if self.resting(id, going) {
+            return true;
+        }
+
+        self.planned.insert(id.clone(), Instant::now());
+        false
+    }
+
+    fn forget(&mut self, id: &Head) {
+        self.since.remove(id);
+        self.planned.remove(id);
+    }
+}
+
+/// Whether a run that posts its own checks goes on this machine for the head
+fn posting_here(id: &Head) -> bool {
+    background::running_here(&id.0, &id.1, Runs::Posting)
+}
+
+/**
+ * Whether this poll has nothing to do for the open PRs, and if so whether the repository is
+ * settled: true when every head has its verdict, false when every head left rests, so the base
+ * is not fetched for them
+ **/
+fn nothing_to_do(
+    waiting: &Waiting,
+    prs: &[OpenPr],
+    done: &HashSet<Head>,
+    unconfigured: &HashMap<Head, String>,
+    repo: &str,
+) -> Option<bool> {
+    let id = |pr: &OpenPr| (repo.to_string(), pr.sha.clone());
+    let again = prs.iter().any(|pr| unconfigured.contains_key(&id(pr)));
+    let open: Vec<Head> = prs.iter().map(id).filter(|i| !done.contains(i)).collect();
+
+    if open.is_empty() {
+        return (!again).then_some(true);
+    }
+
+    (!again && open.iter().all(|i| waiting.resting(i, &posting_here))).then_some(false)
+}
 
 /// The commit the fetched base is at, empty when git cannot say
 fn base_tip(entry: &RepoEntry) -> String {
