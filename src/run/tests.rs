@@ -759,7 +759,7 @@ fn what_a_job_writes_in_its_checkout_runs_nothing_on_the_host() {
     symlink(&host, job.join("out")).unwrap();
     fs::hard_link(job.join("a.txt"), job.join("target/hard")).unwrap();
 
-    finish_job(&job, &template, link.as_deref(), &|_| {});
+    finish_job(&job, Some(&template), link.as_deref(), &|_| {});
 
     let left: Vec<_> = fs::read_dir(tmp.path())
         .unwrap()

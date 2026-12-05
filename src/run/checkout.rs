@@ -1,5 +1,4 @@
 use super::{CONFIG, Ctx, WRONG_TREE, prune_worktrees};
-use crate::config::RunnerKind;
 use crate::git::git;
 use crate::workflow::WORKFLOWS;
 use std::fs;
@@ -8,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+/// `template` is an act job's, None for a host check, whose checkout comes from the developer's own
 pub(super) fn checkout(
     ctx: &Ctx<'_>,
-    kind: RunnerKind,
-    template: &Path,
+    template: Option<&Path>,
     dir: &Path,
     say: &dyn Fn(String),
 ) -> Result<(), String> {
@@ -20,18 +19,49 @@ pub(super) fn checkout(
         prune_worktrees(&ctx.plan.repo);
     }
 
+    match template {
+        Some(template) => from_template(ctx, template, dir, say)?,
+        None => from_checkout(ctx, dir, say)?,
+    }
+
+    touch_tracked(dir)?;
+    verify_checkout(dir, &ctx.plan.tree)
+}
+
+/**
+ * A host check builds as the developer does, so its checkout is a clone of the developer's own at
+ * the commit, build output included, with the repository's `cow.share`. No template keeps a second
+ * copy of that build output, which stopped sharing blocks as soon as the developer built again
+ **/
+fn from_checkout(ctx: &Ctx<'_>, dir: &Path, say: &dyn Fn(String)) -> Result<(), String> {
+    let (repo, sha) = (&ctx.plan.repo, &ctx.plan.sha);
+    let opts = git_cow::Options::from_repo(repo);
+
+    match git_cow::add_from_checkout(repo, dir, sha, &opts) {
+        Ok(()) => Ok(()),
+        Err(e) if git_cow::is_refused(&e) => Err(e.to_string()),
+        Err(e) => {
+            say(format!(
+                "copy-on-write clone failed ({e}), using a plain worktree"
+            ));
+            let path = dir.to_string_lossy();
+            git(repo, &["worktree", "add", "--detach", &path, sha]).map(|_| ())
+        }
+    }
+}
+
+fn from_template(
+    ctx: &Ctx<'_>,
+    template: &Path,
+    dir: &Path,
+    say: &dyn Fn(String),
+) -> Result<(), String> {
     let parent = template.parent().ok_or("template has no parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    // Host checks build as the developer does, so git-cow warms their template from the
-    // developer's checkout, with the repository's `cow.share` and `cow.warmInterval`
-    let opts = if kind == RunnerKind::Host {
-        git_cow::Options::from_repo(&ctx.plan.repo)
-    } else {
-        // Host builds in the developer's checkout break in a Linux container, so git-cow never warms from it
-        git_cow::Options {
-            warm_interval: Duration::MAX,
-            ..Default::default()
-        }
+    // Host builds in the developer's checkout break in a Linux container, so git-cow never warms from it
+    let opts = git_cow::Options {
+        warm_interval: Duration::MAX,
+        ..Default::default()
     };
 
     let added = git_cow::add_or_plain(
@@ -51,8 +81,7 @@ pub(super) fn checkout(
         ));
     }
 
-    touch_tracked(dir)?;
-    verify_checkout(dir, &ctx.plan.tree)
+    Ok(())
 }
 
 pub(super) fn touch_tracked(dir: &Path) -> Result<(), String> {
