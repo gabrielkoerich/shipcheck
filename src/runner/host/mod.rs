@@ -838,8 +838,6 @@ fn real_dir(dir: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// A new home for one command: an unpredictable name, mode 0700, removed when dropped. In the
-/// system's temp dir, since a Unix socket path under shipcheck's home could pass macOS's 104 bytes
 /// A check's home: the home of a `versions` command and the SBF SDK, which only a build needs
 fn temp_home() -> Result<(tempfile::TempDir, PathBuf), String> {
     let (dir, path) = version_home()?;
@@ -847,8 +845,12 @@ fn temp_home() -> Result<(tempfile::TempDir, PathBuf), String> {
     Ok((dir, path))
 }
 
-/// The home of a `versions` command, which every plan makes and removes for each command, the
-/// daemon's every few seconds. So it holds links and shims only, and no copy of anything
+/**
+ * A new home for one command: an unpredictable name, mode 0700, removed when dropped. In the
+ * system's temp dir, since a Unix socket path under shipcheck's home could pass macOS's 104 bytes.
+ * Every plan makes one for each `versions` command, the daemon's every few seconds, so it holds
+ * links and shims only, and no copy of anything
+ **/
 fn version_home() -> Result<(tempfile::TempDir, PathBuf), String> {
     let dir = tempfile::Builder::new()
         .prefix("shipcheck-")
