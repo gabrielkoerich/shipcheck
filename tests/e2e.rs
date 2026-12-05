@@ -95,7 +95,7 @@ fn runs_caches_and_tests_the_working_copy() {
     // No cache volumes, they would be named after this temp repo and pile up across test runs
     fs::write(
         work.join("shipcheck.toml"),
-        "workflows = [\"ci.yml\"]\n[act]\ncache_paths = []\n",
+        "workflows = [\"ci.yml\"]\nretries = 1\n[act]\ncache_paths = []\n",
     )
     .unwrap();
     git(&work, &["add", "-A"]);
