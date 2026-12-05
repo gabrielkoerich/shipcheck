@@ -1838,7 +1838,7 @@ fn try_job(
     }
 }
 
-/// Attempts a job gets when Docker, not the job, failed it before its first step
+/// Attempts a job gets when Docker or its VM, not the job, failed it before its first step
 const INFRA_RETRIES: u32 = 2;
 
 /// How long after a job's containers end the next one at that path waits, measured on Docker Desktop 4.x
