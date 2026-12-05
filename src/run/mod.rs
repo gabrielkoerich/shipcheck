@@ -854,8 +854,6 @@ fn run_host(ctx: &Ctx<'_>, say: &mut dyn FnMut(&str)) -> Result<WorkflowResult, 
     let checkouts = ctx.slot.join(HOST);
     fs::create_dir_all(&checkouts).map_err(|e| e.to_string())?;
     fs::create_dir_all(ctx.logs.join(HOST)).map_err(|e| e.to_string())?;
-    // One probe for every check, as for a workflow's jobs
-    git_cow::can_clone(&ctx.plan.repo, &checkouts);
     let deadline = Instant::now() + Duration::from_secs(ctx.plan.config.timeout_minutes * 60);
 
     if host::loose_sandbox() {
@@ -1921,7 +1919,12 @@ fn finish_job(dir: &Path, template: Option<&Path>, link: Option<&str>, say: &dyn
 
     match restored {
         Some(Ok(())) => {
-            if let Some(Err(e)) = template.map(|t| git_cow::warm(dir, t)) {
+            // At most once an hour: a warm deletes the template's old build output file by file,
+            // and after every job that was hundreds of thousands of file events
+            let warmed =
+                template.map(|t| git_cow::warm_if_due(dir, t, &git_cow::Options::default()));
+
+            if let Some(Err(e)) = warmed {
                 say(format!("could not warm the template: {e}"));
             }
         }

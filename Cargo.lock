@@ -786,9 +786,9 @@ dependencies = [
 
 [[package]]
 name = "git-cow"
-version = "0.7.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01412f7fc5e2ecc1185021788360b741894b129f718b84067c8afda1ab0f1ce0"
+checksum = "1309397f89fb2011bf6e7123d7e3fd96f08d36cc4e98ffb5a48e99cc0df9525c"
 
 [[package]]
 name = "globset"
